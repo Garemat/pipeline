@@ -16,7 +16,14 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v5
-      - run: scripts/check.sh
+        with:
+          cache-read-only: true
+      - uses: actions/cache/restore@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-
+      - run: scripts/check.sh --build-cache
       - name: A saved table changed without a new version number
         env:
           BASE: ${{ github.event.pull_request.base.sha }}

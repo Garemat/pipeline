@@ -20,6 +20,13 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: true
+      - uses: actions/cache/restore@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-
       - name: Choose the version number
         run: |
           last=$(git tag --list 'v*' --sort=-v:refname | head -1)
@@ -32,7 +39,7 @@ jobs:
           fi
           IFS=. read -r a b c <<< "${next#v}"
           { echo "APP_VERSION=$next"; echo "APP_VERSION_CODE=$((a * 10000 + b * 100 + c))"; echo "LAST=$last"; } >> "$GITHUB_ENV"
-      - run: scripts/check.sh
+      - run: scripts/check.sh --build-cache
       - name: Build it
         env:
           KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
@@ -42,7 +49,7 @@ jobs:
           KEY_ALIAS: app
         run: |
           printf %s "$KEYSTORE" | base64 -d > "$KEYSTORE_PATH"
-          ./gradlew -q :app:assembleRelease
+          ./gradlew --build-cache -q :app:assembleRelease
           mkdir out && cp app/build/outputs/apk/release/app-release.apk "out/${GITHUB_REPOSITORY#*/}-$APP_VERSION.apk"
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify out/*.apk
       - name: Publish it here

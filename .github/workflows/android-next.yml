@@ -21,7 +21,14 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v5
-      - run: scripts/check.sh
+        with:
+          cache-read-only: false  # a pull request can read what was kept for `next`
+      - uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-
+      - run: scripts/check.sh --build-cache
       - name: Build it
         env:
           APP_VERSION: next-${{ github.run_number }}
@@ -33,7 +40,7 @@ jobs:
           KEY_ALIAS: app
         run: |
           printf %s "$KEYSTORE" | base64 -d > "$KEYSTORE_PATH"
-          ./gradlew -q :app:assembleNext
+          ./gradlew --build-cache -q :app:assembleNext
           mkdir out && cp app/build/outputs/apk/next/app-next.apk "out/${GITHUB_REPOSITORY#*/}-$APP_VERSION.apk"
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify out/*.apk
       - name: Offer it
