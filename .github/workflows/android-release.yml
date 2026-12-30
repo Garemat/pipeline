@@ -1,0 +1,53 @@
+# `main` is what's released. It only moves to a commit that already had a test build; then the real app is built, signed and published.
+name: Android release
+on:
+  workflow_call:
+    secrets:
+      RELEASE_KEYSTORE: { required: true }
+      RELEASE_KEYSTORE_PASSWORD: { required: true }
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Choose the version number
+        run: |
+          last=$(git tag --list 'v*' --sort=-v:refname | head -1)
+          if [ -z "$last" ]; then next=v1.0.0; else
+            IFS=. read -r major minor patch <<< "${last#v}"
+            subjects=$(git log --format=%s "$last..HEAD")
+            if grep -qE '^[a-z]+(\([^)]*\))?!:' <<< "$subjects"; then next="v$((major + 1)).0.0"
+            elif grep -qE '^feat' <<< "$subjects"; then next="v$major.$((minor + 1)).0"
+            else next="v$major.$minor.$((patch + 1))"; fi
+          fi
+          IFS=. read -r a b c <<< "${next#v}"
+          { echo "APP_VERSION=$next"; echo "APP_VERSION_CODE=$((a * 10000 + b * 100 + c))"; echo "LAST=$last"; } >> "$GITHUB_ENV"
+      - run: scripts/check.sh
+      - name: Build it
+        env:
+          KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
+          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: app
+        run: |
+          printf %s "$KEYSTORE" | base64 -d > "$KEYSTORE_PATH"
+          ./gradlew -q :app:assembleRelease
+          mkdir out && cp app/build/outputs/apk/release/app-release.apk "out/${GITHUB_REPOSITORY#*/}-$APP_VERSION.apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify out/*.apk
+      - name: Publish it here
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git log --format='- %s' ${LAST:+$LAST..HEAD} | grep -E '^- (feat|fix|perf)' > notes.md || echo "- First release" > notes.md
+          gh release create "$APP_VERSION" out/*.apk --target "$(git rev-parse HEAD)" --title "$APP_VERSION" --notes-file notes.md

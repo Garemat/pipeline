@@ -1,0 +1,47 @@
+# `next` holds what's waiting to be released. Every change to it is checked again and becomes a test build that installs beside the real app.
+# The build only exists if the checks passed, which is how Crumpet knows a version can be offered for release.
+name: Android test build
+on:
+  workflow_call:
+    secrets:
+      NEXT_KEYSTORE: { required: true }
+      NEXT_KEYSTORE_PASSWORD: { required: true }
+permissions:
+  contents: write
+concurrency:
+  group: next-${{ github.repository }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with: { ref: next, fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v5
+      - run: scripts/check.sh
+      - name: Build it
+        env:
+          APP_VERSION: next-${{ github.run_number }}
+          APP_VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE: ${{ secrets.NEXT_KEYSTORE }}
+          KEYSTORE_PATH: ${{ runner.temp }}/next.jks
+          KEYSTORE_PASSWORD: ${{ secrets.NEXT_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.NEXT_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: app
+        run: |
+          printf %s "$KEYSTORE" | base64 -d > "$KEYSTORE_PATH"
+          ./gradlew -q :app:assembleNext
+          mkdir out && cp app/build/outputs/apk/next/app-next.apk "out/${GITHUB_REPOSITORY#*/}-$APP_VERSION.apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify out/*.apk
+      - name: Offer it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: next-${{ github.run_number }}
+        run: |
+          gh release create "$TAG" out/*.apk --prerelease --target "$(git rev-parse HEAD)" --title "Test build ${{ github.run_number }}" \
+            --notes "For trying out. It installs beside the real app and keeps its own data."
+          gh release list --limit 50 --json tagName,isPrerelease -q '.[] | select(.isPrerelease) | .tagName' | grep '^next-' | sort -t- -k2 -rn | tail -n +6 |
+            while read -r old; do gh release delete "$old" --yes --cleanup-tag; done

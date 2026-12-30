@@ -1,0 +1,68 @@
+# Checks a pull request. If Crumpet opened it into `next`, touched nothing that decides what gets checked, and all of it passes, it's merged.
+name: Android check
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v5
+      - run: scripts/check.sh
+      - name: A saved table changed without a new version number
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Building writes each database's current shape down. If that alters a file already there, people's saves would break.
+          changed=$( { git diff --name-only -- '*/schemas/*'; [ -z "$BASE" ] || git diff --name-only --diff-filter=MD "$BASE...HEAD" -- '*/schemas/*'; } | sort -u)
+          new=$(git ls-files --others --exclude-standard -- '*/schemas/*')
+          [ -z "$changed" ] || { echo "::error::Raise the database version and add a migration. Changed: $changed"; exit 1; }
+          [ -z "$new" ] || { echo "::error::Commit the new schema file: $new"; exit 1; }
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: reports
+          path: |
+            app/build/reports
+            app/build/outputs/roborazzi
+            app/src/test/screenshots/*_compare.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # A job of its own: the one above runs the change's code, so it never holds a token that can write.
+  merge:
+    needs: check
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'next' && !github.event.pull_request.draft &&
+      github.event.pull_request.user.login == 'crumpet-ai[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Merge it into next
+        run: |
+          files=$(gh api --paginate "repos/$GH_REPO/pulls/$PR/files" -q '.[] | .status + " " + .filename + " " + (.previous_filename // "")')
+          held=$(echo "$files" | grep -E ' (\.github/|scripts/|gradle/|gradlew|permissions\.txt|.*\.gradle(\.kts)?( |$)|gradle\.properties|settings\.|.*lint-baseline\.xml|.*/lint\.xml|.*AndroidManifest\.xml|.*/schemas/)' || true)
+          lost=$(echo "$files" | grep -E '^(removed|renamed) .*src/(test|androidTest)/' || true)
+          if [ -n "$held$lost" ]; then
+            printf 'All checks passed, but this changes what the app is built from or how it is checked, so it waits for a person:\n\n```\n%s\n```\n' "$held$lost" | gh pr comment "$PR" --body-file -
+            exit 0
+          fi
+          gh pr merge "$PR" --rebase --match-head-commit "$SHA"
+          gh workflow run next.yml --ref next  # a merge made with this token starts nothing by itself
