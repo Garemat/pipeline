@@ -23,16 +23,27 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
           restore-keys: robolectric-
-      - run: scripts/check.sh --build-cache
+      - name: The app's own checks
+        shell: bash  # so that a failure isn't hidden by the pipe
+        run: scripts/check.sh --build-cache 2>&1 | tee "$RUNNER_TEMP/why.txt"
       - name: A saved table changed without a new version number
+        shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           # Building writes each database's current shape down. If that alters a file already there, people's saves would break.
           changed=$( { git diff --name-only -- '*/schemas/*'; [ -z "$BASE" ] || git diff --name-only --diff-filter=MD "$BASE...HEAD" -- '*/schemas/*'; } | sort -u)
           new=$(git ls-files --others --exclude-standard -- '*/schemas/*')
-          [ -z "$changed" ] || { echo "::error::Raise the database version and add a migration. Changed: $changed"; exit 1; }
-          [ -z "$new" ] || { echo "::error::Commit the new schema file: $new"; exit 1; }
+          no() { echo "$1" >> "$RUNNER_TEMP/why.txt"; echo "::error::$1"; exit 1; }
+          [ -z "$changed" ] || no "Raise the database version and add a migration. Changed: $changed"
+          [ -z "$new" ] || no "Commit the new schema file: $new"
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: why
+          path: ${{ runner.temp }}/why.txt
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
@@ -44,7 +55,28 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # A job of its own: the one above runs the change's code, so it never holds a token that can write.
+  # Crumpet can't read what a run printed, but he can read his own pull request. He looks for the first line (his releases.py).
+  tell:
+    needs: check
+    if: >-
+      failure() && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'next' &&
+      github.event.pull_request.user.login == 'crumpet-ai[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { name: why }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          { echo "<!-- failed $SHA -->"; echo "The checks turned this down:"; echo; tail -c 5000 why.txt | sed 's/^/    /'; } | gh pr comment "$PR" --body-file -
+
+  # A job of its own: the first one runs the change's code, so it never holds a token that can write.
   merge:
     needs: check
     if: >-

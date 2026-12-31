@@ -4,7 +4,7 @@ The GitHub checks, test builds and releases our apps share, so a fix is made onc
 
 | Workflow | When an app calls it | What it does |
 |---|---|---|
-| `android-check.yml` | on a pull request | Runs the app's `scripts/check.sh`, and refuses a changed save format without a new version. A pull request by `crumpet-ai[bot]` into `next` is merged if it all passes, unless it changes the build, the checks, the permissions, the manifest or the save format, or removes tests. |
+| `android-check.yml` | on a pull request | Runs the app's `scripts/check.sh`, and refuses a changed save format without a new version. A pull request by `crumpet-ai[bot]` into `next` is merged if it all passes, unless it changes the build, the checks, the permissions, the manifest or the save format, or removes tests. If something fails, it says what as a comment, which is how Crumpet hears. |
 | `android-next.yml` | on a push to `next` | Checks again, then makes a test build that installs beside the real app. |
 | `android-release.yml` | on a push to `main` | Chooses the version from the commits, builds, signs and publishes. |
 
