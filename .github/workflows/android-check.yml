@@ -37,6 +37,16 @@ jobs:
           no() { echo "$1" >> "$RUNNER_TEMP/why.txt"; echo "::error::$1"; exit 1; }
           [ -z "$changed" ] || no "Raise the database version and add a migration. Changed: $changed"
           [ -z "$new" ] || no "Commit the new schema file: $new"
+      - name: Which tests failed, as Gradle's own words don't say
+        if: failure()
+        shell: python
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          with open(os.environ["RUNNER_TEMP"] + "/why.txt", "a") as why:
+              for path in glob.glob("*/build/test-results/*/*.xml"):
+                  for case in ET.parse(path).iter("testcase"):
+                      for bad in [*case.findall("failure"), *case.findall("error")]:
+                          print(f"FAILED {case.get('classname').split('.')[-1]} {case.get('name')}: {(bad.get('message') or bad.text or '')[:500]}", file=why)
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
